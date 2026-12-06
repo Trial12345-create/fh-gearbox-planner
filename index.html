@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FH Gearbox Assembly Planner</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <div class="logo">FH</div>
+    <div>
+      <h1>FH Helical Gearbox — Assembly Planner</h1>
+      <p class="sub">Gear &amp; pinion pairs for in-house assembly · FH 25 / 30 / 35 / 40</p>
+    </div>
+  </div>
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="lookup" role="tab">Part lookup</button>
+    <button class="tab" data-tab="plan" role="tab">Build plan &amp; stock check</button>
+    <button class="tab" data-tab="data" role="tab">Gear data</button>
+  </nav>
+</header>
+
+<main>
+  <!-- ============ PART LOOKUP ============ -->
+  <section id="tab-lookup" class="panel active">
+    <div class="card">
+      <div class="filters">
+        <label>Gearbox size<select id="lk-size"></select></label>
+        <label>Ratio<select id="lk-ratio"></select></label>
+        <label>Frame size<select id="lk-frame"></select></label>
+        <button id="lk-add" class="btn primary">+ Add to build plan</button>
+      </div>
+      <div id="lk-result"></div>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <h2 id="mx-title">Ratio × frame availability</h2>
+        <span class="hint">Click a filled cell to look it up. <span class="dot sm"></span> = can be built</span>
+      </div>
+      <div id="lk-matrix" class="matrix-wrap"></div>
+    </div>
+  </section>
+
+  <!-- ============ BUILD PLAN ============ -->
+  <section id="tab-plan" class="panel">
+    <div class="grid2">
+      <div class="card">
+        <div class="card-head"><h2>1 · Build plan</h2><span class="hint">Top row = highest priority</span></div>
+        <div class="actions">
+          <label class="btn primary file">Upload build plan<input type="file" id="plan-file" accept=".xlsx,.xls,.csv"></label>
+          <button class="btn" id="plan-tpl">Download template</button>
+          <button class="btn" id="plan-addrow">+ Add row</button>
+          <button class="btn ghost" id="plan-clear">Clear plan</button>
+        </div>
+        <p class="meta" id="plan-meta">Columns: Size · Ratio · Frame · Qty</p>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>2 · Stock</h2></div>
+        <div class="actions">
+          <label class="btn primary file">Upload stock<input type="file" id="stock-file" accept=".xlsx,.xls,.csv"></label>
+          <button class="btn" id="stock-tpl">Download template</button>
+          <button class="btn ghost" id="stock-clear">Clear stock</button>
+        </div>
+        <p class="meta" id="stock-meta">Columns: Part No · Qty</p>
+      </div>
+    </div>
+
+    <div class="tiles" id="kpis"></div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Plan &amp; buildable quantity</h2>
+        <button class="btn" id="results-dl">Download results (.xlsx)</button>
+      </div>
+      <div class="table-wrap"><table class="tbl" id="plan-table"></table></div>
+      <p class="empty" id="plan-empty">No rows yet — upload a build plan, add a row, or use “Add to build plan” in Part lookup.</p>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2 id="short-title">Shortage list</h2>
+        <div class="actions tight">
+          <label class="chk"><input type="checkbox" id="show-all-parts"> Show all required parts</label>
+          <button class="btn" id="short-dl">Download shortage list (.xlsx)</button>
+        </div>
+      </div>
+      <div class="table-wrap"><table class="tbl" id="short-table"></table></div>
+      <p class="empty" id="short-empty"></p>
+    </div>
+  </section>
+
+  <!-- ============ GEAR DATA ============ -->
+  <section id="tab-data" class="panel">
+    <div class="grid2">
+      <div class="card">
+        <div class="card-head"><h2>Gear data source</h2></div>
+        <p id="src-info" class="meta"></p>
+        <div class="actions">
+          <label class="btn file">Load revised gear sheet<input type="file" id="gear-file" accept=".xlsx,.xls"></label>
+          <button class="btn ghost" id="gear-reset">Use built-in data</button>
+        </div>
+        <p class="meta">Only needed when the FH gear data sheet changes. Same layout as the current sheet: one tab per size (“FH 25”…), tooth table on the left, part numbers on the right.</p>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Data checks</h2></div>
+        <div id="warn-list"></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <h2>Parts master</h2>
+        <input type="search" id="pm-search" placeholder="Search part no…">
+      </div>
+      <div class="table-wrap tall"><table class="tbl" id="pm-table"></table></div>
+    </div>
+  </section>
+</main>
+
+<div id="toast" role="status"></div>
+
+<script src="vendor/xlsx.full.min.js"></script>
+<script src="parser.js"></script>
+<script src="engine.js"></script>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
