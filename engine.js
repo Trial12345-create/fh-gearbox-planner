@@ -191,19 +191,40 @@
 
   /* ---------- sales SKUs → gear combinations ---------- */
   // "FH 25 R 19.95 FOOT 80B5 1HP" → size 25, actual ratio 19.95, frame 80
+  const HP_FRAME = { '1/4': 63, '0.25': 63, '.25': 63, '1/2': 71, '0.5': 71, '.5': 71, '1': 80, '2': 90, '3': 100, '5': 112, '7.5': 132, '10': 132 };
+  const FRAME_HP = { 63: '1/4HP', 71: '1/2HP', 80: '1HP', 90: '2HP', 100: '3HP', 112: '5HP', 132: '7.5HP' };
+  // read size, ratio and motor frame from any spelling of an FH SKU name
+  function readSkuName(name) {
+    const s = normName(name).replace(/\u00a0/g, ' ');
+    const ms = /(?:FH|HF)\s*-?\s*(\d{2})(?!\d)/.exec(s);
+    if (!ms) return null;
+    const rest = s.slice(ms.index + ms[0].length);
+    let mr = /\bR\s*[-:]?\s*(\d+(?:\.\d+)?)/.exec(rest) || /(\d+\.\d+)/.exec(rest);
+    if (!mr) return null;
+    let frame = null;
+    const mf = /(\d{2,3})\s*B\s*5/.exec(rest);
+    if (mf) frame = Number(mf[1]);
+    else {
+      const mh = /(\d+(?:\.\d+)?|\d+\/\d+|\.\d+)\s*-?\s*H\.?P/.exec(rest);
+      if (mh && HP_FRAME[mh[1]]) frame = HP_FRAME[mh[1]];
+    }
+    return { size: ms[1], ratio: Number(mr[1]), frame, frameFromHp: !mf && !!frame };
+  }
   function parseSku(data, name) {
-    const s = normName(name);
-    const m = /FH\s*(\d+)\s*R\s*([\d.]+).*?(\d{2,3})\s*B\s*5/.exec(s);
     const res = { name: String(name).replace(/\s+/g, ' ').trim(), ok: false, note: '' };
-    if (!m) { res.note = 'Could not read size / ratio / frame from the SKU name'; return res; }
-    const size = m[1], rat = Number(m[2]), frame = Number(m[3]);
+    const rd = readSkuName(name);
+    if (!rd || !rd.frame) { res.note = rd ? 'Could not read the motor frame (e.g. 80B5 or 1HP) from the SKU name' : 'Could not read size / ratio from the SKU name'; return res; }
+    const size = rd.size, rat = rd.ratio, frame = rd.frame;
     Object.assign(res, { size, ratioIn: rat, frame });
+    res.key = `${size}|${rat}|${frame}`;
+    res.display = `FH ${size} R ${rat.toFixed(2)} FOOT ${frame}B5 ${FRAME_HP[frame] || ''}`.trim();
     const sz = data.sizes[size];
     if (!sz) { res.note = `FH ${size} is not in the gear data`; return res; }
     let best = null, bd = Infinity;
     sz.ratios.forEach((r) => { const d = Math.abs((r.actual || r.nominal) - rat); if (d < bd) { bd = d; best = r; } });
     if (!best || bd / rat > 0.01) { res.note = `Ratio ${rat} is not in the FH ${size} gear sheet`; return res; }
     res.ratioId = best.id; res.nominal = best.nominal; res.stages = best.stages;
+    res.key = `${size}|${best.id}|${frame}`;
     const counts = {}, missing = [];
     const add = (p) => { p = normPart(p); counts[p] = (counts[p] || 0) + 1; };
     const f = best.first[frame];
@@ -280,45 +301,86 @@
     const s = String(h == null ? '' : h).trim().toLowerCase();
     let m = /^([a-z]{3})[a-z]*[\s\-'/]*(\d{2,4})$/.exec(s);
     if (m && MON[m[1]]) { let y = Number(m[2]); if (y < 100) y += 2000; return y * 100 + MON[m[1]]; }
-    m = /^(\d{4})[-/](\d{1,2})$/.exec(s);
+    m = /^(\d{4})[-/.](\d{1,2})(?:[-/.]\d{1,2})?(?:[ t].*)?$/.exec(s);
     if (m) return Number(m[1]) * 100 + Number(m[2]);
+    m = /^(\d{1,2})[-/.](\d{1,2}|[a-z]{3})[-/.](\d{2,4})(?:[ t].*)?$/.exec(s);
+    if (m) { const mo = MON[m[2]] || Number(m[2]); let y = Number(m[3]); if (y < 100) y += 2000; if (mo >= 1 && mo <= 12) return y * 100 + mo; }
     if (typeof h === 'number' && h > 30000 && h < 60000) { const d = new Date(Math.round((h - 25569) * 864e5)); return d.getUTCFullYear() * 100 + d.getUTCMonth() + 1; }
     return null;
   }
-  function parseSales(XLSX, wb) {
-    const bySku = {};
+  const addMonth = (k, n) => { let y = Math.floor(k / 100), m = k % 100 + n; while (m > 12) { m -= 12; y++; } while (m < 1) { m += 12; y--; } return y * 100 + m; };
+  // raw entries: one per spelling found; mmap = {yyyymm: net qty}
+  function readSalesEntries(XLSX, wb) {
+    const ent = {};
+    const get = (raw) => { const k = normName(raw); return ent[k] || (ent[k] = { raw: String(raw).replace(/\s+/g, ' ').trim(), movement: null, units12: null, mmap: null, lines: 0 }); };
     wb.SheetNames.forEach((name) => {
       const grid = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: null, raw: true, cellDates: true });
       for (let h = 0; h < Math.min(grid.length, 15); h++) {
         const row = grid[h] || [];
         const lc = row.map((v) => String(v == null ? '' : v).trim().toLowerCase());
-        const cSku = lc.findIndex((v) => /^(sku|item|material|product|description)/.test(v));
+        const cSku = lc.findIndex((v) => /^(sku|item|material|product|description|part)/.test(v));
         if (cSku < 0) continue;
-        const cMove = lc.findIndex((v) => /movement|class|category/.test(v));
+        const cMove = lc.findIndex((v) => /movement|class/.test(v));
         const cUnits = lc.findIndex((v) => /12.?month units|12m units|annual units|units.*12|12.*units/.test(v));
         const months = [];
-        row.forEach((v, i) => { const k = monthKey(v); if (k) months.push({ i, k }); });
-        months.sort((a, b) => a.k - b.k);
+        row.forEach((v, i) => { if (i !== cSku) { const k = monthKey(v); if (k) months.push({ i, k }); } });
+        const cDate = months.length ? -1 : lc.findIndex((v) => /date|period|month|posting/.test(v));
+        const cQty = lc.findIndex((v, i) => i !== cUnits && /^(net )?(qty|quantity|units)|sales qty|net qty|quantity/.test(v));
         for (let r = h + 1; r < grid.length; r++) {
           const g = grid[r] || [];
           const sku = g[cSku];
-          if (sku == null || !/FH\s*\d+\s*R\s*\d/i.test(String(sku))) continue;
-          const key = normName(sku);
-          const e = bySku[key] || (bySku[key] = { name: String(sku).replace(/\s+/g, ' ').trim(), movement: null, units12: null, monthly: null, monthKeys: null });
+          if (sku == null || !readSkuName(sku)) continue;
+          const e = get(sku);
           if (cMove >= 0 && g[cMove]) e.movement = String(g[cMove]).trim();
           if (cUnits >= 0 && g[cUnits] != null && g[cUnits] !== '') e.units12 = Number(g[cUnits]) || 0;
-          if (months.length >= 3) { e.monthly = months.map((m) => Number(g[m.i]) || 0); e.monthKeys = months.map((m) => m.k); }
+          if (months.length >= 3) {
+            if (months.some((m) => g[m.i] != null && g[m.i] !== '')) {
+              e.mmap = e.mmap || {};
+              months.forEach((m) => { e.mmap[m.k] = Number(g[m.i]) || 0; });
+            }
+          } else if (cDate >= 0 && cQty >= 0) {            // invoice-line export
+            const k = monthKey(g[cDate]);
+            if (!k) continue;
+            e.mmap = e.mmap || {};
+            e.mmap[k] = (e.mmap[k] || 0) + (Number(g[cQty]) || 0); e.lines++;
+          }
         }
         break;
       }
     });
-    return Object.values(bySku).map((e) => {
-      if (e.units12 == null && e.monthly) e.units12 = e.monthly.slice(-12).reduce((a, b) => a + b, 0);
-      return e;
+    return Object.values(ent);
+  }
+  const MOVE_RULE = (n) => (n >= 21 ? 'Runner' : n >= 15 ? 'Repeater' : n >= 6 ? 'Stranger' : 'Not in scope');
+  /* Merge every spelling of the same gearbox (size · ratio · frame) into one SKU with a clean display name. */
+  function parseSales(XLSX, wb, data) {
+    const entries = readSalesEntries(XLSX, wb);
+    let latest = 0, earliest = 1e9;
+    entries.forEach((e) => Object.keys(e.mmap || {}).forEach((k) => { latest = Math.max(latest, +k); earliest = Math.min(earliest, +k); }));
+    const last12 = latest ? Array.from({ length: 12 }, (_, i) => addMonth(latest, i - 11)) : [];
+    const last24 = latest ? Array.from({ length: 24 }, (_, i) => addMonth(latest, i - 23)) : [];
+    const groups = {};
+    entries.forEach((e) => {
+      const p = data ? parseSku(data, e.raw) : { key: normName(e.raw), display: e.raw };
+      const key = p.key || 'raw|' + normName(e.raw);
+      const g = groups[key] || (groups[key] = { name: p.display || e.raw, variants: [], movement: null, units12: 0, mmap: null, withMonthly: 0, withoutMonthly: 0 });
+      g.variants.push(e.raw);
+      if (e.movement && !g.movement) g.movement = e.movement;
+      if (e.mmap) { g.mmap = g.mmap || {}; Object.keys(e.mmap).forEach((k) => { g.mmap[k] = (g.mmap[k] || 0) + e.mmap[k]; }); g.withMonthly++; } else g.withoutMonthly++;
+      g.units12 += e.units12 != null ? e.units12 : (e.mmap ? last12.reduce((a, k) => a + (e.mmap[k] || 0), 0) : 0);
     });
+    const span = latest ? (Math.floor(latest / 100) - Math.floor(earliest / 100)) * 12 + (latest % 100 - earliest % 100) + 1 : 0;
+    return Object.values(groups).map((g) => {
+      const out = { name: g.name, variants: g.variants, movement: g.movement, movementSource: g.movement ? 'file' : null, units12: g.units12,
+        monthly: g.mmap ? last12.map((k) => g.mmap[k] || 0) : null, monthKeys: g.mmap ? last12 : null, partialMonthly: g.withMonthly > 0 && g.withoutMonthly > 0 };
+      if (!out.movement && g.mmap) {
+        const n = last24.filter((k) => (g.mmap[k] || 0) > 0).length;
+        out.movement = MOVE_RULE(n); out.movementSource = `${n} of last ${Math.min(24, span)} months sold`;
+      }
+      return out;
+    }).sort((a, b) => b.units12 - a.units12);
   }
 
-  const api = { parseSales, parseSku, threeMonthDemand, sortByPriority, serveDemand, possibleAll, normName, extractCode, mapStockName, normPart, getRatio, framesFor, bom, bomCounts, matchRow, allocate, partsMaster };
+  const api = { readSkuName, parseSales, parseSku, threeMonthDemand, sortByPriority, serveDemand, possibleAll, normName, extractCode, mapStockName, normPart, getRatio, framesFor, bom, bomCounts, matchRow, allocate, partsMaster };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.FHEngine = api;
 })(typeof window !== 'undefined' ? window : this);

@@ -578,15 +578,32 @@
       ? `<b>${esc(sales.name)}</b> · ${all.length} FH SKUs (${Object.entries(cnt).map(([k, v]) => `${v} ${k}`).join(', ')}) · loaded ${new Date(sales.at).toLocaleString('en-IN')}` +
         (noMonthly ? ` · ${noMonthly} SKUs have no monthly sales, so they use 3 × average` : '') +
         (stock ? '' : ' · <b>Upload a stock file on the Build plan tab too.</b>')
-      : 'Upload the FH sales file (e.g. “FH runners & repeaters”): SKU, Movement, 12-month units and, ideally, one column per month. 3-month demand = the higher of the best 3 consecutive months and 3 × the monthly average.';
-    document.querySelectorAll('.sales-meta').forEach((el) => { el.innerHTML = txt; });
+      : 'Upload the FH sales file: either the sales template (SKU, Movement, 12-month units, one column per month) or a raw sales export with one row per invoice line (date, SKU, quantity). Different spellings of the same gearbox are merged automatically. 3-month demand = the higher of the best 3 consecutive months and 3 × the monthly average.';
+    let mapHtml = '';
+    if (sales) {
+      const merged = all.filter((r) => (r.variants || []).length > 1);
+      const nVar = all.reduce((n, r) => n + (r.variants || [r.name]).length, 0);
+      const bad = all.map((r) => ({ r, p: E.parseSku(DATA, r.name) })).filter((x) => !x.p.ok);
+      const computed = all.filter((r) => r.movementSource && r.movementSource !== 'file').length;
+      const rowsHtml = all.map((r) => {
+        const p = E.parseSku(DATA, r.name);
+        const st = p.ok ? (p.missing && p.missing.length ? '<span class="status warn">1st pair unknown</span>' : '<span class="status good">✓ Matched</span>') : '<span class="status crit">✕ Not matched</span>';
+        return `<tr><td><b>${esc(r.name)}</b></td><td class="hint">${(r.variants || [r.name]).map(esc).join('<br>')}</td><td>${esc(r.movement || 'Unclassified')}${r.movementSource && r.movementSource !== 'file' ? `<div class="note">${esc(r.movementSource)}</div>` : ''}</td><td>${p.ok ? `FH ${p.size} · ${p.nominal} · frame ${p.frame}` : esc(p.note)}</td><td>${st}</td></tr>`;
+      }).join('');
+      mapHtml = `<details><summary>Name mapping: ${nVar} name(s) in the file → ${all.length} SKUs` +
+        (merged.length ? ` · ${merged.length} SKU(s) had more than one spelling and were merged` : '') +
+        (bad.length ? ` · ${bad.length} not matched to the gear data` : '') +
+        (computed ? ` · movement worked out for ${computed} SKU(s)` : '') + ` — show</summary>` +
+        `<div class="table-wrap"><table class="tbl"><thead><tr><th>Display name (used in the dashboard)</th><th>Names found in your file</th><th>Movement</th><th>Gear combination</th><th>Status</th></tr></thead><tbody>${rowsHtml}</tbody></table></div></details>`;
+    }
+    document.querySelectorAll('.sales-meta').forEach((el) => { el.innerHTML = txt + mapHtml; });
   }
   document.querySelectorAll('.sales-file').forEach((inp) => inp.addEventListener('change', async (e) => {
     const f = e.target.files[0]; e.target.value = '';
     if (!f) return;
     try {
       const wb = await readWorkbook(f);
-      const rows = E.parseSales(XLSX, wb);
+      const rows = E.parseSales(XLSX, wb, DATA);
       if (!rows.length) { toast('No FH SKUs found in that file (needs an SKU column with names like “FH 25 R 19.95 FOOT 80B5”)'); return; }
       sales = { name: f.name, at: new Date().toISOString(), rows };
       store.set('fh_sales', sales); renderDemandTabs();
