@@ -58,6 +58,7 @@
           <button class="btn ghost" id="plan-clear">Clear plan</button>
         </div>
         <p class="meta" id="plan-meta">Columns: Size · Ratio · Frame · Qty</p>
+        <p class="meta">Template not downloading? <a href="FH_build_plan_template.xlsx" download>Direct link to the build plan template</a></p>
       </div>
       <div class="card">
         <div class="card-head"><h2>2 · Stock</h2></div>
@@ -67,6 +68,7 @@
           <button class="btn ghost" id="stock-clear">Clear stock</button>
         </div>
         <p class="meta" id="stock-meta">Columns: Part No · Qty</p>
+        <p class="meta">Template not downloading? <a href="FH_stock_template.xlsx" download>Direct link to the stock template</a></p>
       </div>
     </div>
 
@@ -227,6 +229,7 @@
 <div id="toast" role="status"></div>
 
 <script src="vendor/xlsx.full.min.js"></script>
+<script>window.XLSX || document.write('<script src="xlsx.full.min.js"><\/script>');</script>
 <script src="parser.js"></script>
 <script src="engine.js"></script>
 <script src="data.js"></script>

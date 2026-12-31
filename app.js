@@ -115,6 +115,10 @@
   // FILE HELPERS
   // =====================================================================
   function readWorkbook(file) {
+    if (typeof XLSX === 'undefined') {
+      toast('Cannot read files: the Excel library (vendor/xlsx.full.min.js) is missing from the website. Upload the vendor folder to GitHub.');
+      return Promise.reject(new Error('XLSX missing'));
+    }
     return new Promise((res, rej) => {
       const fr = new FileReader();
       fr.onload = (e) => { try { res(XLSX.read(new Uint8Array(e.target.result), { type: 'array' })); } catch (err) { rej(err); } };
@@ -147,14 +151,32 @@
     }
     return null;
   }
-  function downloadXlsx(filename, sheets) {
-    const wb = XLSX.utils.book_new();
-    sheets.forEach(({ name, rows, widths }) => {
-      const ws = XLSX.utils.aoa_to_sheet(rows);
-      if (widths) ws['!cols'] = widths.map((w) => ({ wch: w }));
-      XLSX.utils.book_append_sheet(wb, ws, name);
-    });
-    XLSX.writeFile(wb, filename);
+  function downloadXlsx(filename, sheets, fallbackUrl) {
+    if (typeof XLSX === 'undefined') {
+      toast('The Excel library did not load. Check that vendor/xlsx.full.min.js was uploaded to GitHub.');
+      if (fallbackUrl) window.location.href = fallbackUrl;
+      return;
+    }
+    try {
+      const wb = XLSX.utils.book_new();
+      sheets.forEach(({ name, rows, widths }) => {
+        const ws = XLSX.utils.aoa_to_sheet(rows);
+        if (widths) ws['!cols'] = widths.map((w) => ({ wch: w }));
+        XLSX.utils.book_append_sheet(wb, ws, name);
+      });
+      const blob = new Blob([XLSX.write(wb, { bookType: 'xlsx', type: 'array' })],
+        { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = filename; a.rel = 'noopener';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      toast('Downloading ' + filename);
+    } catch (err) {
+      console.error(err);
+      if (fallbackUrl) { window.location.href = fallbackUrl; return; }
+      toast('Download failed in this browser. Try Chrome or Edge on a computer.');
+    }
   }
   const today = () => new Date().toISOString().slice(0, 10);
 
@@ -183,12 +205,12 @@
       savePlan(); renderPlan();
       const bad = newPlan.filter((p) => !isValidRow(p)).length;
       toast(`${newPlan.length} rows loaded${bad ? ` · ${bad} need attention` : ''}`);
-    } catch (err) { console.error(err); toast('Could not read that file'); }
+    } catch (err) { console.error(err); if (typeof XLSX !== 'undefined') toast('Could not read that file. Save it as a normal .xlsx (not password-protected, not .xlsb) and try again.'); }
   });
   $('#plan-tpl').addEventListener('click', () => downloadXlsx('FH_build_plan_template.xlsx', [{
     name: 'Build plan', widths: [10, 10, 10, 8, 30],
     rows: [['Size', 'Ratio', 'Frame', 'Qty', 'Remarks (optional)'], ['FH 40', 14.8, 100, 5, 'example — delete'], ['FH 30', 40.1, 80, 10, 'Rows are built in this order (top = priority)']],
-  }]));
+  }], 'FH_build_plan_template.xlsx'));
   $('#plan-addrow').addEventListener('click', () => {
     const last = plan[plan.length - 1];
     plan.push(last ? { size: last.size, ratioId: null, frame: null, qty: 1 } : { size: sizesList()[0], ratioId: null, frame: null, qty: 1 });
@@ -223,11 +245,11 @@
       stock = { map, report, name: f.name, at: new Date().toISOString(), count: Object.keys(map).length, rows: report.length, mappedRows };
       store.set('fh_stock', stock); renderPlan(); renderPM(); renderPossible(); renderDemandTabs();
       toast(`Stock loaded: ${mappedRows} of ${report.length} rows mapped to ${stock.count} FH part numbers`);
-    } catch (err) { console.error(err); toast('Could not read that file'); }
+    } catch (err) { console.error(err); if (typeof XLSX !== 'undefined') toast('Could not read that file. Save it as a normal .xlsx (not password-protected, not .xlsb) and try again.'); }
   });
   $('#stock-tpl').addEventListener('click', () => {
     const rows = [['Part No', 'Qty']].concat(E.partsMaster(DATA).map((p) => [p.part, null]));
-    downloadXlsx('FH_stock_template.xlsx', [{ name: 'Stock', rows, widths: [18, 8] }]);
+    downloadXlsx('FH_stock_template.xlsx', [{ name: 'Stock', rows, widths: [18, 8] }], 'FH_stock_template.xlsx');
   });
   $('#stock-clear').addEventListener('click', () => { stock = null; store.del('fh_stock'); renderPlan(); renderPM(); renderPossible(); renderDemandTabs(); });
 
@@ -569,7 +591,7 @@
       sales = { name: f.name, at: new Date().toISOString(), rows };
       store.set('fh_sales', sales); renderDemandTabs();
       toast(`Sales loaded: ${rows.length} FH SKUs`);
-    } catch (err) { console.error(err); toast('Could not read that file'); }
+    } catch (err) { console.error(err); if (typeof XLSX !== 'undefined') toast('Could not read that file. Save it as a normal .xlsx (not password-protected, not .xlsb) and try again.'); }
   }));
   document.querySelectorAll('.grp').forEach((c) => c.addEventListener('change', () => {
     groups = [...new Set([...document.querySelectorAll('.grp')].filter((x) => x.checked && x.closest('.panel').classList.contains('active')).map((x) => x.value))];
@@ -691,6 +713,8 @@
   });
 
   function renderDemandTabs() { renderSalesCards(); renderMix(); renderBuy(); }
+
+  if (typeof XLSX === 'undefined') setTimeout(() => toast('Warning: vendor/xlsx.full.min.js did not load, so uploads and downloads will not work. Upload the vendor folder to GitHub.'), 600);
 
   function refreshAll() { fillLookup(); renderPlan(); renderData(); renderPossible(); renderDemandTabs(); }
   refreshAll();
