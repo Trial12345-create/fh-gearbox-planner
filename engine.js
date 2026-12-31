@@ -119,7 +119,206 @@
       .sort((a, b) => a.part.localeCompare(b.part));
   }
 
-  const api = { normPart, getRatio, framesFor, bom, bomCounts, matchRow, allocate, partsMaster };
+  /* ---------- stock-name mapping (ERP names -> reference parts) ---------- */
+  const normName = (s) => String(s == null ? '' : s)
+    .replace(/[\u2010\u2011\u2012\u2013\u2014\u2212]/g, '-').replace(/\u00a0/g, ' ')
+    .replace(/\s+/g, ' ').trim().toUpperCase();
+  // pull a JKG code out of free text; tolerates ".KG…" for "JKG…" and odd dashes
+  function extractCode(name) {
+    const s = normName(name);
+    const m = /(?:J|\.)?KG(?:ASS|[A-F])[0-9A-Z]*(?:-S)?/.exec(s);
+    if (!m) return null;
+    let c = m[0];
+    if (c[0] === '.') c = 'J' + c.slice(1);
+    else if (c[0] !== 'J') c = 'J' + c;
+    return c;
+  }
+  let _refSet = null, _refData = null;
+  function refSet(data) {
+    if (_refData !== data) { _refSet = new Set(partsMaster(data).map((p) => p.part)); _refData = data; }
+    return _refSet;
+  }
+  /* returns {part, method, code, note}; part null when not mapped.
+     methods: saved (verified ERP name) · code (code matches reference) · alias (confirmed alias)
+              pending (suggested alias, not applied) · other-size · unclear · not-gear */
+  function mapStockName(data, aliases, name) {
+    aliases = aliases || {};
+    const ref = refSet(data);
+    const key = normName(name);
+    const byName = aliases.byName || {}, byCode = aliases.byCode || {}, pending = aliases.pending || {};
+    if (byName[key] && ref.has(byName[key])) return { part: byName[key], method: 'saved', code: byName[key] };
+    const code = extractCode(name);
+    if (!code) {
+      const n = normPart(name);
+      if (ref.has(n)) return { part: n, method: 'code', code: n };
+      return { part: null, method: 'not-gear', code: '' };
+    }
+    if (ref.has(code)) return { part: code, method: 'code', code };
+    if (byCode[code] && ref.has(byCode[code])) return { part: byCode[code], method: 'alias', code, note: `${code} → ${byCode[code]}` };
+    if ((aliases.unclear || []).includes(code)) return { part: null, method: 'unclear', code, note: 'Code does not follow the JKG pattern — check the item master' };
+    if (pending[code]) return { part: null, method: 'pending', code, note: `Suggested ${pending[code]} — not applied until confirmed` };
+    const m = /^JKG([A-F])(SS|\d+?)(\d{2})([RL])/.exec(code);
+    if (!m) return { part: null, method: 'unclear', code, note: 'Code does not follow the JKG pattern' };
+    const sc = m[2];
+    const note = /^08/.test(sc) ? 'FH 50 part' : (sc.length >= 3 ? `Size code ${sc} — not FH 25–40` : `Pinion code A${sc} — not in FH 25–40 gear data`);
+    return { part: null, method: 'other-size', code, note };
+  }
+
+  /* Every size·ratio·frame combination with how many could be built from stock
+     if it were the ONLY gearbox built (combinations share parts). */
+  function possibleAll(data, stockMap) {
+    const st = {};
+    Object.keys(stockMap || {}).forEach((p) => { st[normPart(p)] = (st[normPart(p)] || 0) + (Number(stockMap[p]) || 0); });
+    const out = [];
+    Object.keys(data.sizes).sort((a, b) => a - b).forEach((size) => {
+      data.sizes[size].ratios.forEach((r) => {
+        framesFor(r).forEach((frame) => {
+          const counts = bomCounts(r, frame);
+          const parts = bom(r, frame);
+          let max = Infinity;
+          Object.keys(counts).forEach((p) => { max = Math.min(max, Math.floor((st[p] || 0) / counts[p])); });
+          if (max === Infinity) max = 0;
+          const limiting = max > 0 ? Object.keys(counts).filter((p) => Math.floor((st[p] || 0) / counts[p]) === max) : [];
+          const missing = Object.keys(counts).filter((p) => (st[p] || 0) < counts[p]);
+          out.push({ size, ratioId: r.id, nominal: r.nominal, actual: r.actual, stages: r.stages, frame,
+            parts: parts.map((x) => ({ pos: x.pair[0] + (x.role === 'Pinion' ? 'P' : 'G'), part: normPart(x.part), stock: st[normPart(x.part)] || 0 })),
+            max, limiting, missing });
+        });
+      });
+    });
+    return out;
+  }
+
+  /* ---------- sales SKUs → gear combinations ---------- */
+  // "FH 25 R 19.95 FOOT 80B5 1HP" → size 25, actual ratio 19.95, frame 80
+  function parseSku(data, name) {
+    const s = normName(name);
+    const m = /FH\s*(\d+)\s*R\s*([\d.]+).*?(\d{2,3})\s*B\s*5/.exec(s);
+    const res = { name: String(name).replace(/\s+/g, ' ').trim(), ok: false, note: '' };
+    if (!m) { res.note = 'Could not read size / ratio / frame from the SKU name'; return res; }
+    const size = m[1], rat = Number(m[2]), frame = Number(m[3]);
+    Object.assign(res, { size, ratioIn: rat, frame });
+    const sz = data.sizes[size];
+    if (!sz) { res.note = `FH ${size} is not in the gear data`; return res; }
+    let best = null, bd = Infinity;
+    sz.ratios.forEach((r) => { const d = Math.abs((r.actual || r.nominal) - rat); if (d < bd) { bd = d; best = r; } });
+    if (!best || bd / rat > 0.01) { res.note = `Ratio ${rat} is not in the FH ${size} gear sheet`; return res; }
+    res.ratioId = best.id; res.nominal = best.nominal; res.stages = best.stages;
+    const counts = {}, missing = [];
+    const add = (p) => { p = normPart(p); counts[p] = (counts[p] || 0) + 1; };
+    const f = best.first[frame];
+    if (f) { add(f.pinion); add(f.gear); }
+    else missing.push(`1st pair for frame ${frame}`);
+    if (best.stages === 3 && best.pair2) { add(best.pair2.pinion); add(best.pair2.gear); }
+    if (best.pair3) { add(best.pair3.pinion); add(best.pair3.gear); }
+    res.counts = counts; res.missing = missing; res.ok = true;
+    if (missing.length) res.note = `Gear sheet has no frame-${frame} 1st pair (frames ${framesFor(best).join(', ')}): its pinion and gear need part numbers and are not counted`;
+    return res;
+  }
+
+  /* 3-month demand = max(best 3 consecutive months, ceil(3 × monthly average)) */
+  function threeMonthDemand(units12, monthly) {
+    let peak = 0;
+    if (monthly && monthly.length >= 3) {
+      const m = monthly.slice(-12);
+      for (let i = 0; i + 3 <= m.length; i++) peak = Math.max(peak, (m[i] || 0) + (m[i + 1] || 0) + (m[i + 2] || 0));
+    }
+    const avg3 = Math.ceil(Math.max(0, Number(units12) || 0) / 12 * 3);
+    return { demand: Math.max(0, peak, avg3), peak: Math.max(0, peak), avg3, method: !monthly ? '3 × average (no monthly data)' : (peak >= avg3 ? 'Peak 3 months' : '3 × average') };
+  }
+
+  const MOVE_ORDER = { 'Runner': 0, 'Repeater': 1, 'Stranger': 2, 'Not in scope': 3 };
+  function sortByPriority(skus) {
+    return skus.slice().sort((a, b) => (MOVE_ORDER[a.movement] ?? 9) - (MOVE_ORDER[b.movement] ?? 9) || (b.units12 || 0) - (a.units12 || 0));
+  }
+
+  /* Serve SKUs in priority order. Each gets complete gearboxes up to its demand from
+     remaining stock, plus purchases up to `cap` pieces per part number (cap 0 = stock only).
+     Returns per-SKU results, per-part totals and the stock left over. */
+  function serveDemand(skus, stockMap, cap, opts) {
+    opts = opts || {};
+    const stockRem = {}, capRem = {}, used = {}, bought = {}, need = {};
+    Object.keys(stockMap || {}).forEach((p) => { const k = normPart(p); stockRem[k] = (stockRem[k] || 0) + (Number(stockMap[p]) || 0); });
+    const capOf = (p) => (capRem[p] == null ? (capRem[p] = Math.max(0, Number(cap) || 0)) : capRem[p]);
+    const rows = sortByPriority(skus).map((s) => {
+      const out = { sku: s, made: 0, fromStock: 0, short: 0, limiting: [] };
+      if (!s.ok || !s.demand) { out.short = s.ok ? 0 : s.demand || 0; return out; }
+      if (opts.completeOnly && (s.missing || []).length) { out.short = s.demand; out.limiting = ['1st-pair part numbers missing']; out.incomplete = true; return out; }
+      const parts = Object.keys(s.counts);
+      parts.forEach((p) => { need[p] = (need[p] || 0) + s.counts[p] * s.demand; });
+      let can = s.demand;
+      parts.forEach((p) => { can = Math.min(can, Math.floor(((stockRem[p] || 0) + capOf(p)) / s.counts[p])); });
+      let stockOnly = s.demand;
+      parts.forEach((p) => { stockOnly = Math.min(stockOnly, Math.floor((stockRem[p] || 0) / s.counts[p])); });
+      parts.forEach((p) => {
+        const use = s.counts[p] * can, fs = Math.min(stockRem[p] || 0, use), buy = use - fs;
+        stockRem[p] = (stockRem[p] || 0) - fs; capRem[p] = capOf(p) - buy;
+        used[p] = (used[p] || 0) + fs; bought[p] = (bought[p] || 0) + buy;
+      });
+      out.made = can; out.fromStock = Math.min(can, stockOnly); out.short = s.demand - can;
+      if (out.short > 0) out.limiting = parts.filter((p) => (stockRem[p] || 0) + capOf(p) < s.counts[p]);
+      return out;
+    });
+    // how many more of each SKU fit with what is left (stock + unused cap), one SKU at a time
+    rows.forEach((r) => {
+      const s = r.sku;
+      if (!s.ok || r.incomplete) { r.canAdd = 0; return; }
+      let add = Infinity;
+      Object.keys(s.counts).forEach((p) => { add = Math.min(add, Math.floor(((stockRem[p] || 0) + capOf(p)) / s.counts[p])); });
+      r.canAdd = add === Infinity ? 0 : add;
+    });
+    const parts = Object.keys(need).sort().map((p) => ({ part: p, need: need[p], fromStock: used[p] || 0, buy: bought[p] || 0,
+      capLeft: capOf(p), stockLeft: stockRem[p] || 0, unmet: Math.max(0, need[p] - (used[p] || 0) - (bought[p] || 0)) }));
+    return { rows, parts, stockLeft: stockRem };
+  }
+
+  /* Read a sales workbook: any sheet with an SKU column; optional Movement, 12-month units
+     and month columns ("Oct 2025", "2025-10", or real dates). Rows for the same SKU merge. */
+  const MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+  function monthKey(h) {
+    if (h instanceof Date) return h.getFullYear() * 100 + h.getMonth() + 1;
+    const s = String(h == null ? '' : h).trim().toLowerCase();
+    let m = /^([a-z]{3})[a-z]*[\s\-'/]*(\d{2,4})$/.exec(s);
+    if (m && MON[m[1]]) { let y = Number(m[2]); if (y < 100) y += 2000; return y * 100 + MON[m[1]]; }
+    m = /^(\d{4})[-/](\d{1,2})$/.exec(s);
+    if (m) return Number(m[1]) * 100 + Number(m[2]);
+    if (typeof h === 'number' && h > 30000 && h < 60000) { const d = new Date(Math.round((h - 25569) * 864e5)); return d.getUTCFullYear() * 100 + d.getUTCMonth() + 1; }
+    return null;
+  }
+  function parseSales(XLSX, wb) {
+    const bySku = {};
+    wb.SheetNames.forEach((name) => {
+      const grid = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: null, raw: true, cellDates: true });
+      for (let h = 0; h < Math.min(grid.length, 15); h++) {
+        const row = grid[h] || [];
+        const lc = row.map((v) => String(v == null ? '' : v).trim().toLowerCase());
+        const cSku = lc.findIndex((v) => /^(sku|item|material|product|description)/.test(v));
+        if (cSku < 0) continue;
+        const cMove = lc.findIndex((v) => /movement|class|category/.test(v));
+        const cUnits = lc.findIndex((v) => /12.?month units|12m units|annual units|units.*12|12.*units/.test(v));
+        const months = [];
+        row.forEach((v, i) => { const k = monthKey(v); if (k) months.push({ i, k }); });
+        months.sort((a, b) => a.k - b.k);
+        for (let r = h + 1; r < grid.length; r++) {
+          const g = grid[r] || [];
+          const sku = g[cSku];
+          if (sku == null || !/FH\s*\d+\s*R\s*\d/i.test(String(sku))) continue;
+          const key = normName(sku);
+          const e = bySku[key] || (bySku[key] = { name: String(sku).replace(/\s+/g, ' ').trim(), movement: null, units12: null, monthly: null, monthKeys: null });
+          if (cMove >= 0 && g[cMove]) e.movement = String(g[cMove]).trim();
+          if (cUnits >= 0 && g[cUnits] != null && g[cUnits] !== '') e.units12 = Number(g[cUnits]) || 0;
+          if (months.length >= 3) { e.monthly = months.map((m) => Number(g[m.i]) || 0); e.monthKeys = months.map((m) => m.k); }
+        }
+        break;
+      }
+    });
+    return Object.values(bySku).map((e) => {
+      if (e.units12 == null && e.monthly) e.units12 = e.monthly.slice(-12).reduce((a, b) => a + b, 0);
+      return e;
+    });
+  }
+
+  const api = { parseSales, parseSku, threeMonthDemand, sortByPriority, serveDemand, possibleAll, normName, extractCode, mapStockName, normPart, getRatio, framesFor, bom, bomCounts, matchRow, allocate, partsMaster };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.FHEngine = api;
 })(typeof window !== 'undefined' ? window : this);

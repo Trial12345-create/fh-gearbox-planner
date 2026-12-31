@@ -18,6 +18,9 @@
   <nav class="tabs" role="tablist">
     <button class="tab active" data-tab="lookup" role="tab">Part lookup</button>
     <button class="tab" data-tab="plan" role="tab">Build plan &amp; stock check</button>
+    <button class="tab" data-tab="possible" role="tab">What can I build?</button>
+    <button class="tab" data-tab="mix" role="tab">Best mix</button>
+    <button class="tab" data-tab="buy" role="tab">3-month purchase</button>
     <button class="tab" data-tab="data" role="tab">Gear data</button>
   </nav>
 </header>
@@ -67,6 +70,17 @@
       </div>
     </div>
 
+    <div class="card" id="map-card" style="display:none">
+      <div class="card-head">
+        <h2>Stock mapping</h2>
+        <button class="btn" id="map-dl">Download mapping report (.xlsx)</button>
+      </div>
+      <div class="chips" id="map-chips"></div>
+      <div class="table-wrap"><table class="tbl" id="map-table"></table></div>
+      <p class="meta" id="map-note"></p>
+      <div id="map-other" class="meta"></div>
+    </div>
+
     <div class="tiles" id="kpis"></div>
 
     <div class="card">
@@ -88,6 +102,98 @@
       </div>
       <div class="table-wrap"><table class="tbl" id="short-table"></table></div>
       <p class="empty" id="short-empty"></p>
+    </div>
+  </section>
+
+  <!-- ============ WHAT CAN I BUILD ============ -->
+  <section id="tab-possible" class="panel">
+    <div class="tiles tiles4" id="pos-kpis"></div>
+    <div class="card">
+      <div class="card-head">
+        <h2>Every combination you can build from current stock</h2>
+        <button class="btn" id="pos-dl">Download (.xlsx)</button>
+      </div>
+      <div class="filters">
+        <label>Size<select id="pos-size"><option value="">All sizes</option></select></label>
+        <label>Show<select id="pos-status">
+          <option value="yes">Buildable only</option>
+          <option value="all">All combinations</option>
+          <option value="no">Not buildable only</option>
+        </select></label>
+        <label>Frame<select id="pos-frame"><option value="">All frames</option></select></label>
+        <label>Sort by<select id="pos-sort">
+          <option value="max">Most buildable first</option>
+          <option value="size">Size → ratio → frame</option>
+          <option value="near">Closest to buildable (fewest missing parts)</option>
+        </select></label>
+        <label>Search part / ratio<input type="search" id="pos-q" placeholder="e.g. JKGASS19R or 24.5"></label>
+      </div>
+      <p class="meta" id="pos-note"></p>
+      <div class="table-wrap tall"><table class="tbl" id="pos-table"></table></div>
+      <p class="empty" id="pos-empty"></p>
+    </div>
+  </section>
+
+  <!-- ============ BEST MIX ============ -->
+  <section id="tab-mix" class="panel">
+    <div class="card">
+      <div class="card-head"><h2>Sales file &amp; SKUs</h2><span class="hint">Shared by Best mix and 3-month purchase</span></div>
+      <div class="actions">
+        <label class="btn primary file">Upload sales file<input type="file" class="sales-file" accept=".xlsx,.xls,.csv"></label>
+        <span class="chk">Include:</span>
+        <label class="chk"><input type="checkbox" class="grp" value="Runner" checked> Runners</label>
+        <label class="chk"><input type="checkbox" class="grp" value="Repeater" checked> Repeaters</label>
+        <label class="chk"><input type="checkbox" class="grp" value="Stranger" checked> Strangers</label>
+        <label class="chk"><input type="checkbox" class="grp" value="Not in scope"> Not in scope (served last)</label>
+      </div>
+      <p class="meta sales-meta"></p>
+    </div>
+    <div class="tiles tiles4" id="mix-kpis"></div>
+    <div class="card">
+      <div class="card-head">
+        <h2>Best mix from current stock</h2>
+        <div class="actions tight">
+          <button class="btn" id="mix-toplan">Send mix to build plan</button>
+          <button class="btn" id="mix-dl">Download (.xlsx)</button>
+        </div>
+      </div>
+      <p class="meta" id="mix-note"></p>
+      <div class="table-wrap tall"><table class="tbl" id="mix-table"></table></div>
+      <p class="empty" id="mix-empty"></p>
+    </div>
+  </section>
+
+  <!-- ============ 3-MONTH PURCHASE ============ -->
+  <section id="tab-buy" class="panel">
+    <div class="card">
+      <div class="card-head"><h2>Sales file &amp; SKUs</h2><span class="hint">Shared by Best mix and 3-month purchase</span></div>
+      <div class="actions">
+        <label class="btn primary file">Upload sales file<input type="file" class="sales-file" accept=".xlsx,.xls,.csv"></label>
+        <span class="chk">Include:</span>
+        <label class="chk"><input type="checkbox" class="grp" value="Runner" checked> Runners</label>
+        <label class="chk"><input type="checkbox" class="grp" value="Repeater" checked> Repeaters</label>
+        <label class="chk"><input type="checkbox" class="grp" value="Stranger" checked> Strangers</label>
+        <label class="chk"><input type="checkbox" class="grp" value="Not in scope"> Not in scope (served last)</label>
+      </div>
+      <p class="meta sales-meta"></p>
+    </div>
+    <div class="card">
+      <div class="filters">
+        <label>Max pieces you can order per part number<input type="number" id="buy-cap" min="0" step="1" value="300"></label>
+        <button class="btn" id="buy-dl">Download purchase plan (.xlsx)</button>
+      </div>
+      <p class="meta" id="buy-note"></p>
+    </div>
+    <div class="tiles" id="buy-kpis"></div>
+    <div class="card">
+      <div class="card-head"><h2>Parts to buy</h2>
+        <label class="chk"><input type="checkbox" id="buy-all"> Show parts that need no purchase</label></div>
+      <div class="table-wrap tall"><table class="tbl" id="buy-table"></table></div>
+      <p class="empty" id="buy-empty"></p>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>3-month cover by SKU</h2><span class="hint">Served in this order: Runners, Repeaters, Strangers, then Not in scope; biggest sellers first</span></div>
+      <div class="table-wrap tall"><table class="tbl" id="buy-sku"></table></div>
     </div>
   </section>
 
@@ -124,6 +230,7 @@
 <script src="parser.js"></script>
 <script src="engine.js"></script>
 <script src="data.js"></script>
+<script src="aliases.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

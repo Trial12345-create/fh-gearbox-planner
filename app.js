@@ -211,23 +211,25 @@
       const wb = await readWorkbook(f);
       const rows = readTable(wb, { part: /part|item|code|material|sku/, qty: /qty|quantity|stock|on ?hand|balance|nos/ });
       if (!rows) { toast('Could not find columns Part No and Qty in that file'); return; }
-      const map = {};
+      const map = {}, report = [];
       rows.forEach((r) => {
-        const p = E.normPart(r.part); if (!p) return;
-        map[p] = (map[p] || 0) + (Number(r.qty) || 0);
+        if (r.part == null || String(r.part).trim() === '') return;
+        const q = Number(r.qty) || 0;
+        const m = E.mapStockName(DATA, window.FH_ALIASES, r.part);
+        report.push({ name: String(r.part), qty: q, part: m.part || '', method: m.method, code: m.code || '', note: m.note || '' });
+        if (m.part) map[m.part] = (map[m.part] || 0) + q;
       });
-      const known = new Set(E.partsMaster(DATA).map((x) => x.part));
-      const unknown = Object.keys(map).filter((p) => !known.has(p)).length;
-      stock = { map, name: f.name, at: new Date().toISOString(), count: Object.keys(map).length, unknown };
-      store.set('fh_stock', stock); renderPlan(); renderPM();
-      toast(`Stock loaded: ${stock.count} part numbers`);
+      const mappedRows = report.filter((x) => x.part).length;
+      stock = { map, report, name: f.name, at: new Date().toISOString(), count: Object.keys(map).length, rows: report.length, mappedRows };
+      store.set('fh_stock', stock); renderPlan(); renderPM(); renderPossible(); renderDemandTabs();
+      toast(`Stock loaded: ${mappedRows} of ${report.length} rows mapped to ${stock.count} FH part numbers`);
     } catch (err) { console.error(err); toast('Could not read that file'); }
   });
   $('#stock-tpl').addEventListener('click', () => {
     const rows = [['Part No', 'Qty']].concat(E.partsMaster(DATA).map((p) => [p.part, null]));
     downloadXlsx('FH_stock_template.xlsx', [{ name: 'Stock', rows, widths: [18, 8] }]);
   });
-  $('#stock-clear').addEventListener('click', () => { stock = null; store.del('fh_stock'); renderPlan(); renderPM(); });
+  $('#stock-clear').addEventListener('click', () => { stock = null; store.del('fh_stock'); renderPlan(); renderPM(); renderPossible(); renderDemandTabs(); });
 
   // =====================================================================
   // RENDER PLAN + RESULTS
@@ -236,7 +238,7 @@
     const name = store.get('fh_plan_name', null);
     $('#plan-meta').innerHTML = plan.length ? `${plan.length} row(s)${name ? ` · from <b>${esc(name)}</b>` : ''} · edit any cell below` : 'Columns: Size · Ratio · Frame · Qty';
     $('#stock-meta').innerHTML = stock
-      ? `<b>${esc(stock.name)}</b> · ${stock.count} part numbers · loaded ${new Date(stock.at).toLocaleString('en-IN')}${stock.unknown ? ` · ${stock.unknown} not used in FH gear data` : ''}`
+      ? `<b>${esc(stock.name)}</b> · ${stock.rows != null ? `${stock.rows} rows → ` : ''}${stock.count} FH part numbers · loaded ${new Date(stock.at).toLocaleString('en-IN')}`
       : 'No stock loaded — buildable quantities need a stock file. Columns: Part No · Qty';
 
     const valid = plan.map((p) => (isValidRow(p) ? p : { ...p, frame: null }));
@@ -279,6 +281,7 @@
     }
     renderKpis(hasStock);
     renderShortage(hasStock);
+    renderMapping();
   }
 
   $('#plan-table').addEventListener('change', (e) => {
@@ -302,6 +305,42 @@
     if (act === 'up' && i > 0) [plan[i - 1], plan[i]] = [plan[i], plan[i - 1]];
     if (act === 'down' && i < plan.length - 1) [plan[i + 1], plan[i]] = [plan[i], plan[i + 1]];
     savePlan(); renderPlan();
+  });
+
+  const METHOD = {
+    saved: ['Verified name', 'good'], code: ['Code matched', 'good'], alias: ['Confirmed alias', 'good'],
+    pending: ['Needs confirmation', 'warn'], unclear: ['Unclear code', 'crit'],
+    'other-size': ['Gear — other FH size', 'na'], 'not-gear': ['Not a gear/pinion', 'na'],
+  };
+  function renderMapping() {
+    const card = $('#map-card');
+    if (!stock || !stock.report) { card.style.display = 'none'; return; }
+    card.style.display = 'block';
+    const rep = stock.report, cnt = {}, qty = {};
+    rep.forEach((r) => { cnt[r.method] = (cnt[r.method] || 0) + 1; qty[r.method] = (qty[r.method] || 0) + r.qty; });
+    const mapped = rep.filter((r) => r.part);
+    const chip = (label, n, q) => `<span class="chip"><b>${fmt(n)}</b>${label}${q != null ? ` · ${fmt(q)} pcs` : ''}</span>`;
+    $('#map-chips').innerHTML =
+      chip('rows mapped to FH parts', mapped.length, mapped.reduce((a, r) => a + r.qty, 0)) +
+      (cnt.pending ? chip('need confirmation', cnt.pending, qty.pending) : '') +
+      (cnt.unclear ? chip('unclear codes', cnt.unclear, qty.unclear) : '') +
+      chip('gears of other sizes', cnt['other-size'] || 0, qty['other-size'] || 0) +
+      chip('non-gear items ignored', cnt['not-gear'] || 0);
+    const row = (r) => `<tr><td>${esc(r.name)}</td><td class="n">${fmt(r.qty)}</td><td class="pn">${esc(r.code)}</td><td><span class="status ${METHOD[r.method][1]}">${METHOD[r.method][0]}</span></td><td class="hint">${esc(r.note)}</td></tr>`;
+    const head = `<thead><tr><th>Name in stock file</th><th class="n">Qty</th><th>Code</th><th>Status</th><th>Note</th></tr></thead>`;
+    const attn = rep.filter((r) => r.method === 'pending' || r.method === 'unclear');
+    const other = rep.filter((r) => r.method === 'other-size');
+    $('#map-table').innerHTML = attn.length ? head + '<tbody>' + attn.map(row).join('') + '</tbody>' : '';
+    $('#map-other').innerHTML = other.length
+      ? `<details><summary>${other.length} gear rows belong to other FH sizes (not counted) — show</summary><div class="table-wrap"><table class="tbl">${head}<tbody>${other.map(row).join('')}</tbody></table></div></details>` : '';
+    $('#map-note').textContent = attn.length ? 'Rows above are NOT counted in stock until their alias is confirmed in aliases.js (see README).' : '✓ Every gear row in this file is mapped or belongs to another size.';
+  }
+  $('#map-dl').addEventListener('click', () => {
+    if (!stock || !stock.report) return;
+    downloadXlsx(`FH_stock_mapping_${today()}.xlsx`, [{
+      name: 'Mapping', widths: [48, 8, 16, 16, 22, 50],
+      rows: [['Name in stock file', 'Qty', 'Code found', 'Mapped to', 'Status', 'Note']].concat(stock.report.map((r) => [r.name, r.qty, r.code, r.part, METHOD[r.method][0], r.note])),
+    }]);
   });
 
   function renderKpis(hasStock) {
@@ -381,6 +420,8 @@
     const nR = Object.values(DATA.sizes).reduce((a, s) => a + s.ratios.length, 0);
     $('#src-info').innerHTML = `${usingCustom ? 'Loaded from' : 'Built-in data from'} <b>${esc(DATA.source || 'gear data sheet')}</b> · ` +
       sizesList().map((s) => `FH ${s}: ${DATA.sizes[s].ratios.length} ratios`).join(' · ') + ` · ${nR} ratios in total`;
+    const AL = window.FH_ALIASES || {};
+    $('#src-info').innerHTML += `<br>Stock name mapping: ${Object.keys(AL.byName || {}).length} verified ERP names · ${Object.keys(AL.byCode || {}).length} confirmed code aliases · ${Object.keys(AL.pending || {}).length} awaiting confirmation (${Object.keys(AL.pending || {}).join(', ')})`;
     const w = DATA.warnings || [];
     $('#warn-list').innerHTML = w.length
       ? `<p class="meta" style="margin:0 0 6px">${w.length} item(s) where the sheet disagrees with itself. Part numbers are used as the source of truth.</p>` +
@@ -411,6 +452,246 @@
     DATA = window.FH_DATA; usingCustom = false; store.del('fh_gear'); refreshAll(); toast('Using built-in gear data');
   });
 
-  function refreshAll() { fillLookup(); renderPlan(); renderData(); }
+  // =====================================================================
+  // WHAT CAN I BUILD
+  // =====================================================================
+  let posRows = [];
+  function fillPossibleFilters() {
+    const sz = $('#pos-size'), keep = sz.value;
+    sz.innerHTML = '<option value="">All sizes</option>' + sizesList().map((s) => `<option value="${s}">FH ${s}</option>`).join('');
+    sz.value = keep;
+    const frames = [...new Set(Object.values(DATA.sizes).flatMap((s) => s.frames))].sort((x, y) => x - y);
+    const fr = $('#pos-frame'), keepF = fr.value;
+    fr.innerHTML = '<option value="">All frames</option>' + frames.map((f) => `<option value="${f}">${f}</option>`).join('');
+    fr.value = keepF;
+  }
+  function renderPossible() {
+    fillPossibleFilters();
+    const hasStock = !!stock;
+    posRows = E.possibleAll(DATA, hasStock ? stock.map : {});
+    const tile = (k, v, s) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s || ''}</div></div>`;
+    const can = posRows.filter((r) => r.max > 0);
+    const one = posRows.filter((r) => r.max === 0 && r.missing.length === 1);
+    const bySize = sizesList().map((s) => `FH ${s}: ${can.filter((r) => r.size === s).length}`).join(' · ');
+    $('#pos-kpis').innerHTML = hasStock
+      ? tile('Combinations buildable', fmt(can.length), `of ${posRows.length} possible`) +
+        tile('Buildable by size', sizesList().map((s) => can.filter((r) => r.size === s).length).join(' · '), sizesList().map((s) => 'FH ' + s).join(' · ')) +
+        tile('Highest single combination', fmt(Math.max(0, ...can.map((r) => r.max))), can.length ? (() => { const b = can.slice().sort((x, y) => y.max - x.max)[0]; return `FH ${b.size} · ${b.nominal} · frame ${b.frame}`; })() : '') +
+        tile('One part away', fmt(one.length), 'missing just 1 part number')
+      : '';
+    $('#pos-note').innerHTML = hasStock
+      ? `Based on <b>${esc(stock.name)}</b>. Each number assumes you build <b>only that combination</b>. Many combinations share parts, so the numbers can't be added together. To check several at once, add them to the Build plan.`
+      : '';
+    const size = $('#pos-size').value, show = $('#pos-status').value, frame = Number($('#pos-frame').value) || null;
+    const q = ($('#pos-q').value || '').trim().toUpperCase();
+    let list = posRows.filter((r) =>
+      (!size || r.size === size) && (!frame || r.frame === frame) &&
+      (show === 'all' || (show === 'yes' ? r.max > 0 : r.max === 0)) &&
+      (!q || String(r.nominal).includes(q) || r.parts.some((p) => p.part.includes(q))));
+    const sort = $('#pos-sort').value;
+    if (sort === 'max') list.sort((a, b) => b.max - a.max || a.size - b.size || b.nominal - a.nominal);
+    else if (sort === 'near') list.sort((a, b) => a.missing.length - b.missing.length || b.max - a.max || a.size - b.size);
+    else list.sort((a, b) => a.size - b.size || b.nominal - a.nominal || a.frame - b.frame);
+    const tbl = $('#pos-table'), empty = $('#pos-empty');
+    if (!hasStock) { tbl.innerHTML = ''; empty.style.display = 'block'; empty.textContent = 'Upload a stock file on the “Build plan & stock check” tab to see what you can build.'; return; }
+    if (!list.length) { tbl.innerHTML = ''; empty.style.display = 'block'; empty.textContent = 'No combinations match these filters.'; return; }
+    empty.style.display = 'none';
+    tbl.innerHTML = `<thead><tr><th>Size</th><th class="n">Ratio</th><th>Stages</th><th class="n">Frame</th><th class="n">Can build</th><th>Status</th><th>Parts (stock)</th><th>Why</th><th></th></tr></thead><tbody>` +
+      list.map((r, i) => {
+        const status = r.max >= 10 ? '<span class="status good">✓ Buildable</span>' : r.max > 0 ? '<span class="status warn">◐ Low (1–9)</span>' : '<span class="status crit">✕ Not buildable</span>';
+        const parts = r.parts.map((p) => `<span class="${r.limiting.includes(p.part) ? 'lim' : ''}">${p.pos} <span class="pn">${esc(p.part)}</span> <span class="${p.stock === 0 ? 'z' : ''}">(${fmt(p.stock)})</span></span>`).join('<br>');
+        const why = r.max > 0
+          ? `All ${r.parts.length} parts in stock. Limited to ${fmt(r.max)} by ${r.limiting.join(', ')}.`
+          : `Missing ${r.missing.length} of ${r.parts.length} parts: ${r.missing.join(', ')}.`;
+        return `<tr><td>FH ${r.size}</td><td class="n">${r.nominal}</td><td>${r.stages}-stage</td><td class="n">${r.frame}</td><td class="n bignum">${fmt(r.max)}</td><td>${status}</td><td class="partlist">${parts}</td><td class="why">${esc(why)}</td>
+          <td><button class="btn icon" data-add="${esc(r.ratioId)}|${r.frame}|${r.size}" title="Add to build plan">+ Plan</button></td></tr>`;
+      }).join('') + '</tbody>';
+  }
+  ['#pos-size', '#pos-status', '#pos-frame', '#pos-sort'].forEach((s) => $(s).addEventListener('change', renderPossible));
+  $('#pos-q').addEventListener('input', renderPossible);
+  $('#pos-table').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-add]'); if (!b) return;
+    const [id, frame, size] = (() => { const p = b.dataset.add.split('|'); return [p.slice(0, 3).join('|'), Number(p[3]), p[4]]; })();
+    const r = posRows.find((x) => x.ratioId === id && x.frame === frame);
+    plan.push({ size: r.size, ratioId: id, frame, qty: Math.max(1, r.max) });
+    savePlan(); renderPlan();
+    toast(`Added FH ${r.size} · ${r.nominal} · frame ${frame} (qty ${Math.max(1, r.max)}) to build plan`);
+  });
+  $('#pos-dl').addEventListener('click', () => {
+    if (!stock) { toast('Upload stock first'); return; }
+    const rows = [['Size', 'Nominal ratio', 'Actual ratio', 'Stages', 'Frame', 'Can build (alone)', 'Status', '1P', '1G', '2P', '2G', '3P', '3G', 'Limiting part(s)', 'Missing part(s)', 'Why']];
+    posRows.slice().sort((a, b) => b.max - a.max || a.size - b.size || b.nominal - a.nominal).forEach((r) => {
+      const by = {}; r.parts.forEach((p) => { by[p.pos] = `${p.part} (${p.stock})`; });
+      rows.push(['FH ' + r.size, r.nominal, r.actual ? Number(r.actual.toFixed(2)) : '', r.stages, r.frame, r.max,
+        r.max >= 10 ? 'Buildable' : r.max > 0 ? 'Low (1-9)' : 'Not buildable',
+        by['1P'] || '', by['1G'] || '', by['2P'] || '', by['2G'] || '', by['3P'] || '', by['3G'] || '',
+        r.limiting.join(', '), r.missing.join(', '),
+        r.max > 0 ? `All parts in stock; limited to ${r.max} by ${r.limiting.join(', ')}` : `Missing ${r.missing.length} of ${r.parts.length}: ${r.missing.join(', ')}`]);
+    });
+    downloadXlsx(`FH_what_can_I_build_${today()}.xlsx`, [{ name: 'What can I build', rows, widths: [8, 10, 10, 7, 7, 12, 13, 18, 18, 18, 18, 18, 18, 24, 34, 60] }]);
+  });
+
+  // =====================================================================
+  // SALES FILE (shared by Best mix and 3-month purchase)
+  // =====================================================================
+  let sales = store.get('fh_sales', null);   // {name, at, rows:[{name,movement,units12,monthly}]}
+  let groups = store.get('fh_groups', ['Runner', 'Repeater', 'Stranger']);
+  const POSNAME = { A: '1st pinion', B: '1st gear', C: '2nd pinion', D: '2nd gear', E: '3rd pinion', F: '3rd gear' };
+  const posOf = (p) => POSNAME[p[3]] || '';
+
+  function salesSkus() {
+    if (!sales) return [];
+    return sales.rows.map((e) => {
+      const p = E.parseSku(DATA, e.name);
+      const d = E.threeMonthDemand(e.units12, e.monthly);
+      return Object.assign(p, { movement: e.movement || 'Unclassified', units12: e.units12 || 0, demand: d.demand, method: d.method, peak: d.peak, avg3: d.avg3 });
+    }).filter((s) => groups.includes(s.movement) || (s.movement === 'Unclassified' && groups.includes('Repeater')));
+  }
+  function renderSalesCards() {
+    document.querySelectorAll('.grp').forEach((c) => { c.checked = groups.includes(c.value); });
+    const all = sales ? sales.rows : [];
+    const cnt = {}; all.forEach((r) => { const m = r.movement || 'Unclassified'; cnt[m] = (cnt[m] || 0) + 1; });
+    const noMonthly = all.filter((r) => !r.monthly).length;
+    const txt = sales
+      ? `<b>${esc(sales.name)}</b> · ${all.length} FH SKUs (${Object.entries(cnt).map(([k, v]) => `${v} ${k}`).join(', ')}) · loaded ${new Date(sales.at).toLocaleString('en-IN')}` +
+        (noMonthly ? ` · ${noMonthly} SKUs have no monthly sales, so they use 3 × average` : '') +
+        (stock ? '' : ' · <b>Upload a stock file on the Build plan tab too.</b>')
+      : 'Upload the FH sales file (e.g. “FH runners & repeaters”): SKU, Movement, 12-month units and, ideally, one column per month. 3-month demand = the higher of the best 3 consecutive months and 3 × the monthly average.';
+    document.querySelectorAll('.sales-meta').forEach((el) => { el.innerHTML = txt; });
+  }
+  document.querySelectorAll('.sales-file').forEach((inp) => inp.addEventListener('change', async (e) => {
+    const f = e.target.files[0]; e.target.value = '';
+    if (!f) return;
+    try {
+      const wb = await readWorkbook(f);
+      const rows = E.parseSales(XLSX, wb);
+      if (!rows.length) { toast('No FH SKUs found in that file (needs an SKU column with names like “FH 25 R 19.95 FOOT 80B5”)'); return; }
+      sales = { name: f.name, at: new Date().toISOString(), rows };
+      store.set('fh_sales', sales); renderDemandTabs();
+      toast(`Sales loaded: ${rows.length} FH SKUs`);
+    } catch (err) { console.error(err); toast('Could not read that file'); }
+  }));
+  document.querySelectorAll('.grp').forEach((c) => c.addEventListener('change', () => {
+    groups = [...new Set([...document.querySelectorAll('.grp')].filter((x) => x.checked && x.closest('.panel').classList.contains('active')).map((x) => x.value))];
+    store.set('fh_groups', groups); renderDemandTabs();
+  }));
+  const skuLabel = (s) => (s.ok ? `FH ${s.size} · ${s.nominal} · frame ${s.frame}` : '—');
+  const tile = (k, v, s) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s || ''}</div></div>`;
+  function needsBoth(el, emptyEl, label) {
+    if (!sales || !stock) {
+      el.innerHTML = ''; emptyEl.style.display = 'block';
+      emptyEl.textContent = !sales && !stock ? `Upload a sales file here and a stock file on the Build plan tab to see ${label}.`
+        : !sales ? `Upload a sales file above to see ${label}.` : `Upload a stock file on the “Build plan & stock check” tab to see ${label}.`;
+      return false;
+    }
+    emptyEl.style.display = 'none'; return true;
+  }
+
+  // =====================================================================
+  // BEST MIX — cover each SKU's 3-month demand from stock, top sellers first
+  // =====================================================================
+  let lastMix = null;
+  function renderMix() {
+    const tbl = $('#mix-table');
+    if (!needsBoth(tbl, $('#mix-empty'), 'the best mix')) { $('#mix-kpis').innerHTML = ''; $('#mix-note').textContent = ''; lastMix = null; return; }
+    const skus = salesSkus();
+    const res = E.serveDemand(skus, stock.map, 0, { completeOnly: true });
+    lastMix = res;
+    const dem = res.rows.reduce((a, r) => a + (r.sku.demand || 0), 0), made = res.rows.reduce((a, r) => a + r.made, 0);
+    const full = res.rows.filter((r) => r.sku.demand > 0 && r.short === 0).length, withDem = res.rows.filter((r) => r.sku.demand > 0).length;
+    $('#mix-kpis').innerHTML = tile('SKUs in the mix', fmt(res.rows.length), groups.join(', ')) +
+      tile('3-month demand', fmt(dem), 'gearboxes') +
+      tile('Buildable together now', fmt(made), dem ? `${Math.round(made / dem * 100)}% of demand` : '') +
+      tile('SKUs fully covered', `${fmt(full)} / ${fmt(withDem)}`, 'with demand > 0');
+    $('#mix-note').innerHTML = 'Stock is shared out in priority order: Runners, Repeaters, Strangers, then Not in scope; within each, the biggest 12-month sellers first. Each SKU gets complete gearboxes up to its 3-month demand. <b>Can still add</b> = how many more of that SKU fit in the stock left after the whole mix.';
+    tbl.innerHTML = `<thead><tr><th>#</th><th>SKU</th><th>Movement</th><th>Gear combination</th><th class="n">3-month demand</th><th class="n">Build now</th><th class="n">Short</th><th>Status</th><th>Limited by</th><th class="n">Can still add</th></tr></thead><tbody>` +
+      res.rows.map((r, i) => {
+        const s = r.sku;
+        const st = !s.ok ? '<span class="status crit">✕ Not matched</span>' : r.incomplete ? '<span class="status na">? Parts unknown</span>' : !s.demand ? '<span class="status na">– No demand</span>'
+          : r.short === 0 ? '<span class="status good">✓ Covered</span>' : r.made > 0 ? '<span class="status warn">◐ Partial</span>' : '<span class="status crit">✕ Blocked</span>';
+        const note = s.note ? `<div class="note">${esc(s.note)}</div>` : '';
+        return `<tr><td class="prio">${i + 1}</td><td>${esc(s.name)}${note}</td><td>${esc(s.movement)}</td><td>${skuLabel(s)}</td><td class="n">${fmt(s.demand)}</td><td class="n bignum">${fmt(r.made)}</td><td class="n ${r.short ? 'short' : ''}">${fmt(r.short)}</td><td>${st}</td><td class="shortcell">${r.limiting.map((p) => `<span class="pn">${esc(p)}</span>`).join(', ')}</td><td class="n">${s.ok ? fmt(r.canAdd) : '—'}</td></tr>`;
+      }).join('') + '</tbody>';
+  }
+  $('#mix-toplan').addEventListener('click', () => {
+    if (!lastMix) { toast('Upload sales and stock first'); return; }
+    const rows = lastMix.rows.filter((r) => r.sku.ok && r.made > 0 && r.sku.counts && !(r.sku.missing || []).length);
+    if (!rows.length) { toast('Nothing buildable to send'); return; }
+    if (plan.length && !confirm(`Replace the current build plan (${plan.length} rows) with this mix (${rows.length} rows)?\nCancel = add below.`)) {
+      plan = plan.concat(rows.map((r) => ({ size: r.sku.size, ratioId: r.sku.ratioId, frame: r.sku.frame, qty: r.made })));
+    } else plan = rows.map((r) => ({ size: r.sku.size, ratioId: r.sku.ratioId, frame: r.sku.frame, qty: r.made }));
+    store.set('fh_plan_name', 'Best mix'); savePlan(); renderPlan();
+    toast(`Sent ${rows.length} rows to the build plan`);
+  });
+  $('#mix-dl').addEventListener('click', () => {
+    if (!lastMix) { toast('Upload sales and stock first'); return; }
+    downloadXlsx(`FH_best_mix_${today()}.xlsx`, [{ name: 'Best mix', widths: [6, 34, 12, 26, 12, 10, 8, 30, 12, 70],
+      rows: [['Priority', 'SKU', 'Movement', 'Gear combination', '3-month demand', 'Build now', 'Short', 'Limited by', 'Can still add', 'Note']].concat(
+        lastMix.rows.map((r, i) => [i + 1, r.sku.name, r.sku.movement, skuLabel(r.sku), r.sku.demand, r.made, r.short, r.limiting.join(', '), r.sku.ok ? r.canAdd : '', r.sku.note || ''])) }]);
+  });
+
+  // =====================================================================
+  // 3-MONTH PURCHASE — buy to cover demand, capped per part number
+  // =====================================================================
+  let lastBuy = null;
+  const capVal = () => Math.max(0, Math.floor(Number($('#buy-cap').value) || 0));
+  $('#buy-cap').value = store.get('fh_cap', 300);
+  $('#buy-cap').addEventListener('input', () => { store.set('fh_cap', capVal()); renderBuy(); });
+  $('#buy-all').addEventListener('change', () => renderBuy());
+  function renderBuy() {
+    const tbl = $('#buy-table');
+    if (!needsBoth(tbl, $('#buy-empty'), 'the purchase plan')) { $('#buy-kpis').innerHTML = ''; $('#buy-sku').innerHTML = ''; $('#buy-note').textContent = ''; lastBuy = null; return; }
+    const cap = capVal(), skus = salesSkus();
+    const res = E.serveDemand(skus, stock.map, cap);
+    const uncapped = E.serveDemand(skus, stock.map, 1e9);
+    lastBuy = { res, cap, skus };
+    const usedBy = {}; skus.forEach((s) => Object.keys(s.counts || {}).forEach((p) => { (usedBy[p] = usedBy[p] || []).push(s); }));
+    const dem = res.rows.reduce((a, r) => a + (r.sku.demand || 0), 0), made = res.rows.reduce((a, r) => a + r.made, 0);
+    const buyPcs = res.parts.reduce((a, p) => a + p.buy, 0), buyN = res.parts.filter((p) => p.buy > 0).length;
+    const capped = res.parts.filter((p) => p.buy >= cap && cap > 0 && p.unmet > 0).length;
+    const fullBuy = uncapped.parts.reduce((a, p) => a + p.buy, 0);
+    $('#buy-kpis').innerHTML = tile('3-month demand', fmt(dem), `${res.rows.length} SKUs · gearboxes`) +
+      tile('Covered after buying', fmt(made), dem ? `${Math.round(made / dem * 100)}% of demand` : '') +
+      tile('Part numbers to buy', fmt(buyN), `of ${res.parts.length} used`) +
+      tile('Pieces to buy', fmt(buyPcs), fullBuy > buyPcs ? `${fmt(fullBuy)} needed with no cap` : 'cap not limiting') +
+      tile('Parts held back by the cap', fmt(capped), capped ? `at ${fmt(cap)} pcs each` : 'none');
+    const missing = res.rows.filter((r) => r.sku.ok && (r.sku.missing || []).length && r.sku.demand > 0);
+    $('#buy-note').innerHTML = `Buys only complete sets: stock is used first, then up to <b>${fmt(cap)}</b> pieces of each part number, serving Runners, then Repeaters, then Strangers, then Not in scope, biggest sellers first.` +
+      ' Highlighted parts reached the cap. <b>Not covered</b> = pieces for gearboxes that could not be completed because one of their parts hit the cap.' + (missing.length ? ` <b>${missing.length} SKU(s) run on a frame the gear sheet doesn't cover</b> (${missing.map((r) => esc(r.sku.name)).join('; ')}): their 1st-pair pinion and gear need part numbers and are not in this list.` : '');
+    const showAll = $('#buy-all').checked;
+    const list = res.parts.filter((p) => showAll || p.buy > 0 || p.unmet > 0).sort((a, b) => b.buy - a.buy || b.unmet - a.unmet || a.part.localeCompare(b.part));
+    $('#buy-empty').style.display = list.length ? 'none' : 'block';
+    $('#buy-empty').textContent = list.length ? '' : '✓ Current stock already covers 3 months of demand. Nothing to buy.';
+    tbl.innerHTML = list.length ? `<thead><tr><th>Part No</th><th>Position</th><th>Used by</th><th class="n">Needed (3 months)</th><th class="n">From stock</th><th class="n">To buy</th><th class="n" title="Pieces for gearboxes that could not be completed because a part reached the cap">Not covered</th><th class="n">Cap left</th></tr></thead><tbody>` +
+      list.map((p) => {
+        const by = (usedBy[p.part] || []).map((s) => `FH ${s.size} ${s.nominal} (${s.frame})`);
+        return `<tr class="${p.capLeft === 0 && p.unmet > 0 ? 'capped' : ''}"><td class="pn">${esc(p.part)}</td><td>${posOf(p.part)}</td><td class="hint" title="${esc(by.join(', '))}">${by.length > 3 ? esc(by.slice(0, 3).join(', ')) + ` +${by.length - 3}` : esc(by.join(', '))}</td><td class="n">${fmt(p.need)}</td><td class="n">${fmt(p.fromStock)}</td><td class="n bignum">${fmt(p.buy)}</td><td class="n ${p.unmet ? 'short' : 'dim'}">${fmt(p.unmet)}</td><td class="n">${fmt(p.capLeft)}</td></tr>`;
+      }).join('') + '</tbody>' : '';
+    $('#buy-sku').innerHTML = `<thead><tr><th>#</th><th>SKU</th><th>Movement</th><th>Gear combination</th><th class="n">12-month units</th><th>Demand method</th><th class="n">3-month demand</th><th class="n">From stock</th><th class="n">Covered after buying</th><th class="n">Still short</th><th>Limited by (cap reached)</th></tr></thead><tbody>` +
+      res.rows.map((r, i) => {
+        const s = r.sku;
+        return `<tr><td class="prio">${i + 1}</td><td>${esc(s.name)}${s.note ? `<div class="note">${esc(s.note)}</div>` : ''}</td><td>${esc(s.movement)}</td><td>${skuLabel(s)}</td><td class="n">${fmt(s.units12)}</td><td class="hint">${esc(s.method)}</td><td class="n">${fmt(s.demand)}</td><td class="n">${fmt(r.fromStock)}</td><td class="n bignum">${fmt(r.made)}</td><td class="n ${r.short ? 'short' : 'dim'}">${fmt(r.short)}</td><td class="shortcell">${r.limiting.map((p) => `<span class="pn">${esc(p)}</span>`).join(', ')}</td></tr>`;
+      }).join('') + '</tbody>';
+  }
+  $('#buy-dl').addEventListener('click', () => {
+    if (!lastBuy) { toast('Upload sales and stock first'); return; }
+    const { res, cap, skus } = lastBuy;
+    const usedBy = {}; skus.forEach((s) => Object.keys(s.counts || {}).forEach((p) => { (usedBy[p] = usedBy[p] || []).push(`FH ${s.size} ${s.nominal} (${s.frame})`); }));
+    const missing = res.rows.filter((r) => r.sku.ok && (r.sku.missing || []).length);
+    downloadXlsx(`FH_3_month_purchase_cap${cap}_${today()}.xlsx`, [
+      { name: 'Parts to buy', widths: [16, 12, 10, 12, 10, 10, 10, 10, 60],
+        rows: [['Part No', 'Position', 'Needed (3 months)', 'From stock', 'To buy', 'Not covered', 'Cap per part', 'Cap left', 'Used by']].concat(
+          res.parts.slice().sort((a, b) => b.buy - a.buy || a.part.localeCompare(b.part)).map((p) => [p.part, posOf(p.part), p.need, p.fromStock, p.buy, p.unmet, cap, p.capLeft, (usedBy[p.part] || []).join(', ')])) },
+      { name: 'Cover by SKU', widths: [6, 34, 12, 26, 10, 26, 10, 10, 12, 10, 30, 70],
+        rows: [['Priority', 'SKU', 'Movement', 'Gear combination', '12-month units', 'Demand method', '3-month demand', 'From stock', 'Covered after buying', 'Still short', 'Limited by', 'Note']].concat(
+          res.rows.map((r, i) => [i + 1, r.sku.name, r.sku.movement, skuLabel(r.sku), r.sku.units12, r.sku.method, r.sku.demand, r.fromStock, r.made, r.short, r.limiting.join(', '), r.sku.note || ''])) },
+      { name: 'Part numbers needed', widths: [34, 8, 26, 12, 70],
+        rows: [['SKU', 'Frame', 'Missing', 'Sets needed', 'Note']].concat(missing.map((r) => [r.sku.name, r.sku.frame, r.sku.missing.join(', '), r.sku.demand, r.sku.note])) },
+    ]);
+  });
+
+  function renderDemandTabs() { renderSalesCards(); renderMix(); renderBuy(); }
+
+  function refreshAll() { fillLookup(); renderPlan(); renderData(); renderPossible(); renderDemandTabs(); }
   refreshAll();
 })();
